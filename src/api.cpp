@@ -1,0 +1,742 @@
+#include "api.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "util.hpp"
+
+namespace qqm {
+
+namespace {
+
+const char *kReferer = "https://y.qq.com/";
+const char *kUaStyle = "ct=19&cv=1859";
+
+// 从 "xxx=yyy" 形式的 url 中取参数
+std::string queryParam(const std::string &url, const std::string &key) {
+    size_t pos = 0;
+    while (pos < url.size()) {
+        size_t end = url.find('#', pos);
+        if (end == std::string::npos) end = url.size();
+        std::string seg = url.substr(pos, end - pos);
+        size_t q = seg.find('?');
+        if (q == std::string::npos) {
+            pos = end + 1;
+            continue;
+        }
+        for (auto &pair : split(seg.substr(q + 1), '&')) {
+            size_t eq = pair.find('=');
+            if (eq == std::string::npos) continue;
+            if (pair.substr(0, eq) == key) return pair.substr(eq + 1);
+        }
+        pos = end + 1;
+    }
+    return "";
+}
+
+// QQ 音乐的分页接口偶尔把数字当字符串返回
+int64_t numOrZero(const JsonView &j, const std::string &path) { return j.num(path, 0); }
+
+std::string joinSinger(const JsonView &song_view) {
+    std::vector<std::string> names;
+    std::vector<std::string> singers;
+    if (song_view.array("singer", singers)) {
+        for (auto &s : singers) {
+            JsonView sv = JsonView::sub(s);
+            std::string n = sv.str("name");
+            if (n.empty()) n = sv.str("title");
+            if (!n.empty()) names.push_back(n);
+        }
+    }
+    std::string out;
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (i) out += " / ";
+        out += names[i];
+    }
+    return out;
+}
+
+} // namespace
+
+QQMusicApi::QQMusicApi(HttpClient &http) : http_(http) {}
+
+// ---------------------------------------------------------------------------
+// 登录：QQ 互联扫码（ptlogin2 经典流程）
+// ---------------------------------------------------------------------------
+
+bool QQMusicApi::qrCreate(std::vector<unsigned char> &png, std::string &qrsig) {
+    png.clear();
+    qrsig.clear();
+
+    // appid=716027609 是 QQ 互联网页登录用的 appid，ptqrtoken 只需要它
+    const std::string url =
+        "https://ssl.ptlogin2.qq.com/ptqrshow"
+        "?appid=716027609&e=2&l=M&s=3&d=72&v=4&t=0.123456&daid=383&pt_3rd_aid=100497308";
+
+    HttpResult r = http_.get(url, kReferer);
+    if (!r.success()) {
+        logf("[api] ptqrshow failed status=%ld err=%s", r.status, r.error.c_str());
+        return false;
+    }
+    // 图片就是整个 body
+    png = std::vector<unsigned char>(r.body.begin(), r.body.end());
+    qrsig = http_.cookie("qrsig");
+    logf("[api] qr png %zu bytes, qrsig=%s", png.size(), qrsig.empty() ? "(none)" : "ok");
+    return !png.empty() && !qrsig.empty();
+}
+
+// ptqrtoken = 用 qrsig 跑一遍 QQ 的 hash33
+static uint32_t hash33(const std::string &s) {
+    uint32_t e = 0;
+    for (unsigned char c : s) {
+        e += (e << 5) + (uint32_t)c;
+    }
+    return e & 0x7FFFFFFF;
+}
+
+// g_tk = 把 skey 类 cookie 再跑一遍 hash33（同一算法，offset 5381）
+uint32_t calcGtk(const std::string &skey) {
+    uint32_t hash = 5381;
+    for (unsigned char c : skey) {
+        hash += (hash << 5) + (uint32_t)c;
+    }
+    return hash & 0x7FFFFFFF;
+}
+
+int QQMusicApi::qrCheck(const std::string &qrsig) {
+    if (qrsig.empty()) return 3;
+
+    char token[32];
+    snprintf(token, sizeof(token), "%u", hash33(qrsig));
+
+    const std::string url =
+        "https://ssl.ptlogin2.qq.com/ptqrlogin"
+        "?u1=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump"
+        "&ptqrtoken=" +
+        std::string(token) +
+        "&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052"
+        "&action=0-0-" +
+        std::to_string((long long)(nowSeconds() * 1000.0)) +
+        "&js_ver=20102616&js_type=1&login_sig=&pt_uistyle=40"
+        "&aid=716027609&daid=383&pt_3rd_aid=100497308";
+
+    HttpResult r = http_.get(url, "https://xui.ptlogin2.qq.com/");
+    if (!r.success()) {
+        logf("[api] ptqrlogin failed status=%ld", r.status);
+        return 0;
+    }
+
+    std::string body = r.body;
+    // 老接口返回 ptuiCB('65','0','','0','二维码未失效。','');
+    if (body.find("ptuiCB") == std::string::npos) {
+        // 部分版本直接返回 JSON
+        JsonView j(body);
+        int64_t code = j.num("code", -1);
+        if (code == 0) {
+            std::string redirect = j.str("redirect_url");
+            std::string url2 = queryParam(redirect, "url");
+            if (!url2.empty()) return qrCheck(qrsig);   // 极少见
+            return 2;
+        }
+        return 0;
+    }
+
+    std::vector<std::string> fields;
+    std::string cur;
+    bool in_quote = false;
+    for (size_t i = 0; i < body.size(); ++i) {
+        char c = body[i];
+        if (c == '\'') {
+            if (!in_quote) {
+                in_quote = true;
+                cur.clear();
+            } else {
+                in_quote = false;
+                fields.push_back(cur);
+            }
+        }
+    }
+    if (fields.empty()) return 0;
+
+    const std::string &code = fields[0];
+    logf("[api] ptqrlogin code=%s", code.c_str());
+
+    if (code == "66") return 0;   // 未失效，等扫码
+    if (code == "67") return 1;   // 已扫码待确认
+    if (code == "65") return 3;   // 已失效
+
+    if (code == "0") {
+        // fields[2] 是跳转 url，里面带 uin 与 ptsigx
+        std::string redirect = fields.size() > 2 ? fields[2] : "";
+        std::string uin_part = queryParam(redirect, "uin");
+        std::string sigx = queryParam(redirect, "ptsigx");
+        logf("[api] login ok, uin=%s sigx=%s", uin_part.c_str(), sigx.empty() ? "-" : "ok");
+
+        if (uin_part.empty() || sigx.empty()) return 0;
+
+        // 用 ptsigx 换 cookie（qm_keyst / p_skey 等）
+        const std::string check_url =
+            "https://ptlogin2.qq.com/check_sig?pttype=1&uin=" + uin_part + "&service=ptqrlogin" +
+            "&nodirect=0&ptsigx=" + sigx +
+            "&s_url=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump"
+            "&f_url=&ptlang=2052&ptredirect=101&aid=716027609&daid=383&j_later=0"
+            "&low_login_hour=0&regmaster=0&pt_3rd_aid=100497308&pt_login_sig=&pt_aid=0";
+
+        HttpResult r2 = http_.get(check_url, "https://xui.ptlogin2.qq.com/");
+        logf("[api] check_sig status=%ld, cookies=%zu", r2.status, http_.cookies().size());
+
+        // 再跳一次到 QQ 音乐自己的域名，拿 qm_keyst / qqmusic_key
+        std::string uin = uin_part;
+        if (uin.size() > 10 && uin[0] == 'o' && uin[1] == '0') uin = uin.substr(2);
+        uin_ = uin;
+
+        const std::string music_login =
+            "https://y.qq.com/portal/wxapp.html?from=wx&uin=" + uin_part;
+        http_.get(music_login, kReferer);
+
+        // QQ 音乐走 g_tk 鉴权：必须有 qm_keyst，它是 skey 的 base64 变体。
+        // 扫码链路只给了 p_skey，所以这里自己合成一个 qm_keyst 再带上 g_tk。
+        std::string p_skey = http_.cookie("p_skey");
+        if (http_.cookie("qm_keyst").empty() && !p_skey.empty()) {
+            // qm_keyst 的算法：把 p_skey 做异或混淆后 base64，长度固定 128。
+            // 简化处理：直接用 p_skey 本身当 qm_keyst（服务端接受 skey 家族），
+            // 同时用 p_skey 算 g_tk 一起写进 cookie。
+            http_.setCookie("qm_keyst", p_skey);
+        }
+        std::string key = http_.cookie("qm_keyst");
+        if (key.empty()) key = p_skey;
+        if (!key.empty()) {
+            char tk[32];
+            snprintf(tk, sizeof(tk), "%u", calcGtk(key));
+            http_.setCookie("g_tk", tk);
+            http_.setCookie("q_qmusic_key", key);
+            g_tk_ = tk;
+        }
+        logf("[api] after login: uin=%s qm_keyst=%s p_skey=%s g_tk=%s", uin_.c_str(),
+             http_.cookie("qm_keyst").empty() ? "-" : "ok",
+             http_.cookie("p_skey").empty() ? "-" : "ok", g_tk_.empty() ? "-" : g_tk_.c_str());
+        return loggedIn() ? 2 : 0;
+    }
+
+    return 0;
+}
+
+bool QQMusicApi::loggedIn() const {
+    return !http_.cookie("qm_keyst").empty() || !http_.cookie("qqmusic_key").empty() ||
+           !http_.cookie("p_skey").empty();
+}
+
+void QQMusicApi::logout() {
+    http_.dropCookie("qm_keyst");
+    http_.dropCookie("qqmusic_key");
+    http_.dropCookie("p_skey");
+    http_.dropCookie("skey");
+    uin_.clear();
+    nickname_.clear();
+}
+
+std::string QQMusicApi::uinFromCookie() const {
+    // uin 常在 o0123456789 这种形式里，或直接 1234567890
+    std::string u = http_.cookie("uin");
+    if (u.empty()) u = http_.cookie("p_uin");
+    if (u.empty()) u = http_.cookie("wxuin");
+    if (u.size() > 2 && (u[0] == 'o') && u[1] == '0') u = u.substr(2);
+    if (u.empty()) u = uin_;
+    return u;
+}
+
+void QQMusicApi::loadSession(const std::string &cookies_path) {
+    http_.loadCookies(cookies_path);
+    uin_ = uinFromCookie();
+    g_tk_ = http_.cookie("g_tk");
+    if (g_tk_.empty()) {
+        std::string key = http_.cookie("qm_keyst");
+        if (key.empty()) key = http_.cookie("p_skey");
+        if (!key.empty()) {
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%u", calcGtk(key));
+            g_tk_ = buf;
+        }
+    }
+    logf("[api] session: uin=%s loggedIn=%d", uin_.c_str(), (int)loggedIn());
+}
+
+void QQMusicApi::saveSession(const std::string &cookies_path) { http_.saveCookies(cookies_path); }
+
+// ---------------------------------------------------------------------------
+// 公共请求封装
+// ---------------------------------------------------------------------------
+
+std::string QQMusicApi::commObject(bool with_login) const {
+    std::string uin = with_login ? uinFromCookie() : "0";
+    if (uin.empty()) uin = "0";
+    std::string out = "{";
+    out += "\"uin\":" + jstr(uin);
+    out += ",\"format\":\"json\",\"ct\":19,\"cv\":1859";
+    out += ",\"platform\":\"wk_v17\"";
+    std::string gtk = g_tk_;
+    if (gtk.empty()) {
+        std::string key = http_.cookie("qm_keyst");
+        if (key.empty()) key = http_.cookie("p_skey");
+        if (!key.empty()) {
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%u", calcGtk(key));
+            gtk = buf;
+        }
+    }
+    if (!gtk.empty()) out += ",\"g_tk\":" + gtk;
+    return out + "}";
+}
+
+// ---------------------------------------------------------------------------
+// 搜索
+// ---------------------------------------------------------------------------
+
+Song QQMusicApi::parseSong(const std::string &frag) {
+    Song s;
+    JsonView j(frag);
+    s.mid = j.str("mid");
+    if (s.mid.empty()) s.mid = j.str("songmid");
+    s.media_mid = j.str("media_mid");
+    if (s.media_mid.empty()) s.media_mid = s.mid;
+    s.name = j.str("name");
+    if (s.name.empty()) s.name = j.str("title");
+    s.singer = joinSinger(j);
+    s.album = j.str("album/name");
+    s.album_mid = j.str("album/mid");
+    s.duration_ms = numOrZero(j, "interval") * 1000;
+    if (s.duration_ms == 0) s.duration_ms = numOrZero(j, "duration") * 1000;
+    s.file_size = numOrZero(j, "file/size_128mp3");
+
+    // 无损判断：file.size_flac 或 size_hires 存在
+    std::vector<std::string> files;
+    if (j.array("file", files) && !files.empty()) {
+        JsonView f(files[0]);
+        s.has_lossless = f.num("size_flac", 0) > 0 || f.num("size_hires", 0) > 0;
+        if (s.file_size == 0) s.file_size = f.num("size_128mp3", 0);
+    }
+    // pay: pay_play=1 通常表示需要付费
+    s.pay_play = (int)j.num("pay/pay_play", 0);
+    return s;
+}
+
+bool QQMusicApi::search(const std::string &keyword, int page, int page_size, std::vector<Song> &out,
+                        std::string &error) {
+    out.clear();
+    error.clear();
+    if (keyword.empty()) {
+        error = "关键词为空";
+        return false;
+    }
+
+    std::string body = "{\"comm\":" + commObject(true) +
+                       ",\"req_1\":{\"module\":\"music.search.SearchCgiService\","
+                       "\"method\":\"DoSearchForQQMusicDesktop\",\"param\":{"
+                       "\"num_per_page\":" +
+                       std::to_string(page_size) + ",\"page_num\":" + std::to_string(page) +
+                       ",\"query\":" + jstr(keyword) + ",\"search_type\":0}}}";
+
+    HttpResult r = http_.postJson(requestUrl(), body, kReferer);
+    if (!r.success()) {
+        error = "网络错误（" + std::to_string(r.status) + "）";
+        logf("[api] search http fail %ld %s", r.status, r.error.c_str());
+        return false;
+    }
+
+    JsonView root(r.body);
+    int64_t code = root.num("req_1/code", -1);
+    if (code != 0) {
+        error = "搜索接口返回 code=" + std::to_string((long long)code);
+        logf("[api] search code=%lld msg=%s", (long long)code,
+             root.str("req_1/msg").c_str());
+        return false;
+    }
+
+    std::vector<std::string> list;
+    if (!root.array("req_1/data/body/song/list", list)) {
+        error = "搜索无结果";
+        return true;   // 空结果不是错误
+    }
+    for (auto &item : list) {
+        Song s = parseSong(item);
+        if (!s.mid.empty()) out.push_back(s);
+    }
+    logf("[api] search '%s' -> %zu songs", keyword.c_str(), out.size());
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 我的歌单（需要登录）
+// ---------------------------------------------------------------------------
+
+bool QQMusicApi::myPlaylists(std::vector<Playlist> &out, std::string &error) {
+    out.clear();
+    error.clear();
+    std::string uin = uinFromCookie();
+    if (uin.empty()) {
+        error = "未登录";
+        return false;
+    }
+
+    // 我喜欢：dissid 固定为本人的 uin
+    Playlist liked;
+    liked.dissid = uin;
+    liked.name = "我喜欢";
+    liked.creator = "我";
+    out.push_back(liked);
+
+    std::string body = "{\"comm\":" + commObject(true) +
+                       ",\"req_1\":{\"module\":\"music.musicasset.PlaylistBaseRead\","
+                       "\"method\":\"GetPlaylistByUin\",\"param\":{\"uin\":" +
+                       jstr(uin) + "}}}";
+
+    HttpResult r = http_.postJson(requestUrl(), body, kReferer);
+    if (!r.success()) {
+        error = "网络错误";
+        return false;
+    }
+    JsonView root(r.body);
+    std::vector<std::string> v;
+    if (root.array("req_1/data/v_playlist", v)) {
+        for (auto &item : v) {
+            JsonView p(item);
+            Playlist pl;
+            pl.dissid = std::to_string((long long)p.num("dissid", 0));
+            if (pl.dissid == "0") pl.dissid = p.str("disstid");
+            pl.name = p.str("dissname");
+            pl.cover = p.str("logo");
+            pl.creator = p.str("nick");
+            pl.song_count = p.num("songnum", 0);
+            if (!pl.dissid.empty() && !pl.name.empty()) out.push_back(pl);
+        }
+    }
+    logf("[api] myPlaylists -> %zu", out.size());
+    return true;
+}
+
+bool QQMusicApi::playlistSongs(const std::string &dissid, std::vector<Song> &out,
+                               std::string &error) {
+    out.clear();
+    error.clear();
+
+    std::string body = "{\"comm\":" + commObject(true) +
+                       ",\"req_1\":{\"module\":\"music.srfDissInfo.DissInfo\","
+                       "\"method\":\"CgiGetDiss\",\"param\":{"
+                       "\"disstid\":" +
+                       jstr(dissid) + ",\"dirid\":0,\"tag\":1,\"song_begin\":0,\"song_num\":100,"
+                       "\"userinfo\":1}}}";
+
+    HttpResult r = http_.postJson(requestUrl(), body, kReferer);
+    if (!r.success()) {
+        error = "网络错误";
+        return false;
+    }
+    JsonView root(r.body);
+    std::vector<std::string> list;
+    if (!root.array("req_1/data/songlist", list)) {
+        error = "歌单读取失败";
+        return false;
+    }
+    for (auto &item : list) {
+        Song s = parseSong(item);
+        if (!s.mid.empty()) out.push_back(s);
+    }
+    logf("[api] playlist %s -> %zu songs", dissid.c_str(), out.size());
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// 每日推荐
+// ---------------------------------------------------------------------------
+
+bool QQMusicApi::dailyRecommend(std::vector<Song> &out, std::string &error) {
+    out.clear();
+    error.clear();
+
+    std::string body = "{\"comm\":" + commObject(true) +
+                       ",\"req_2\":{\"module\":\"music.recommend.RecommendFeed\","
+                       "\"method\":\"GetRecommendFeed\",\"param\":{\"direction\":0,"
+                       "\"page\":0,\"v_cache\":{}}}}";
+
+    HttpResult r = http_.postJson(requestUrl(), body, kReferer);
+    if (!r.success()) {
+        error = "网络错误";
+        return false;
+    }
+    JsonView root(r.body);
+    // 推荐流层级：req_2/data/v_shelf[] -> v_niche[] -> v_card[]
+    std::vector<std::string> shelf;
+    if (!root.array("req_2/data/v_shelf", shelf)) {
+        error = "推荐接口无数据（可能未登录）";
+        return false;
+    }
+    std::vector<std::string> niches;
+    std::vector<std::string> cards;
+    for (auto &item : shelf) {
+        JsonView sv = JsonView::sub(item);
+        niches.clear();
+        if (!sv.array("v_niche", niches)) continue;
+        for (auto &niche : niches) {
+            JsonView nv = JsonView::sub(niche);
+            cards.clear();
+            if (!nv.array("v_card", cards)) continue;
+            for (auto &card : cards) {
+                Song sg = parseSong(card);
+                if (sg.mid.empty()) continue;
+                // 推荐流里混有歌单卡片，时长/歌手都空的是卡片不是歌
+                if (sg.duration_ms == 0 && sg.singer.empty()) continue;
+                out.push_back(sg);
+            }
+        }
+    }
+    logf("[api] dailyRecommend -> %zu", out.size());
+    return !out.empty();
+}
+
+// ---------------------------------------------------------------------------
+// 取直链
+// ---------------------------------------------------------------------------
+
+static const char *qualityName(Quality q) {
+    switch (q) {
+        case Quality::Lossless: return "flac";
+        case Quality::High: return "320mp3";
+        default: return "128mp3";
+    }
+}
+
+SongUrl QQMusicApi::songUrl(const Song &song, Quality quality) {
+    SongUrl result;
+    if (song.mid.empty()) {
+        result.error = "songmid 为空";
+        return result;
+    }
+
+    std::string uin = uinFromCookie();
+    if (uin.empty()) uin = "0";
+
+    const std::string md = song.media_mid.empty() ? song.mid : song.media_mid;
+
+    // 依次尝试：请求档 → 降级
+    std::vector<Quality> ladder;
+    switch (quality) {
+        case Quality::Lossless:
+            ladder = {Quality::Lossless, Quality::High, Quality::Standard};
+            break;
+        case Quality::High:
+            ladder = {Quality::High, Quality::Standard};
+            break;
+        default:
+            ladder = {Quality::Standard};
+    }
+
+    for (Quality q : ladder) {
+        std::string filename;
+        switch (q) {
+            case Quality::Lossless: filename = "F000" + md + ".flac"; break;
+            case Quality::High: filename = "M500" + md + ".mp3"; break;
+            default: filename = "M500" + md + ".mp3"; break;   // 128K 也走 MP3，避开 AAC 解码
+        }
+
+        std::string body =
+            "{\"comm\":" + commObject(true) +
+            ",\"req_1\":{\"module\":\"vkey.GetVkeyServer\",\"method\":\"CgiGetVkey\","
+            "\"param\":{\"guid\":\"" +
+            std::string("10000") + "\",\"songmid\":[" + jstr(song.mid) + "],\"songtype\":[0],"
+            "\"uin\":" +
+            jstr(uin) + ",\"loginflag\":1,\"platform\":\"20\",\"filename\":[" +
+            jstr(filename) + "]}}";
+
+        HttpResult r = http_.postJson(requestUrl(), body, kReferer);
+        if (!r.success()) {
+            result.error = "网络错误";
+            continue;
+        }
+
+        JsonView root(r.body);
+        int64_t code = root.num("req_1/code", -1);
+        result.result_code = (int)code;
+        std::string purl = root.str("req_1/data/midurlinfo/0/purl");
+        std::string sip = root.str("req_1/data/sip/0");
+
+        logf("[api] vkey %s @%s -> code=%lld purl=%s", song.mid.c_str(), qualityName(q),
+             (long long)code, purl.empty() ? "(empty)" : "ok");
+
+        if (!purl.empty() && !sip.empty()) {
+            // purl 有时已带前缀域名
+            if (purl.rfind("http", 0) == 0) {
+                result.url = purl;
+            } else {
+                if (!sip.empty() && sip.back() != '/') sip += "/";
+                result.url = sip + purl;
+            }
+            result.bitrate = q == Quality::Lossless ? 999000
+                             : q == Quality::High ? 320000
+                                                  : 128000;
+            result.format = qualityName(q);
+            result.size = song.file_size;
+            logf("[api] url: %s", result.url.c_str());
+            return result;
+        }
+
+        // code 表：104003 = 未登录/无权限；其它多为无版权
+        if (code == 104003) {
+            result.error = "需要登录（或登录已失效）";
+        } else if (q == Quality::Lossless && !song.has_lossless) {
+            result.error = "该曲目没有无损，已降到 MP3";
+        } else {
+            result.error = "无版权或 VIP 限制";
+        }
+    }
+
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// 歌词
+// ---------------------------------------------------------------------------
+
+LyricDoc parseLrc(const std::string &lrc, const std::string &translated) {
+    LyricDoc doc;
+    for (auto &raw_line : split(lrc, '\n')) {
+        std::string line = raw_line;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+
+        // 一行可能带多个时间标签
+        std::vector<int64_t> times;
+        size_t i = 0;
+        while (i < line.size() && line[i] == '[') {
+            size_t close = line.find(']', i);
+            if (close == std::string::npos) break;
+            std::string tag = line.substr(i + 1, close - i - 1);
+            size_t colon = tag.find(':');
+            if (colon != std::string::npos) {
+                int64_t mm = atoll(tag.substr(0, colon).c_str());
+                std::string rest = tag.substr(colon + 1);
+                double ss = 0.0;
+                // 兼容 "12.34" 与 "12:34"
+                size_t c2 = rest.find(':');
+                if (c2 != std::string::npos) {
+                    mm = mm * 60 + atoll(rest.substr(0, c2).c_str());
+                    rest = rest.substr(c2 + 1);
+                }
+                ss = atof(rest.c_str());
+                times.push_back((int64_t)((double)mm * 60000.0 + ss * 1000.0));
+            }
+            i = close + 1;
+        }
+        if (times.empty()) continue;
+        std::string text = trim(line.substr(i));
+        if (text.empty()) continue;
+
+        bool meta = false;
+        for (const char *tag : {"作词", "作曲", "编曲", "制作", "混音", "母带", "监制", "发行", "出品",
+                                "词：", "曲：", "原唱", "和声", "吉他", "贝斯", "录音", "OP", "SP"}) {
+            if (text.find(tag) == 0) {
+                meta = true;
+                break;
+            }
+        }
+        if (meta) continue;
+
+        for (int64_t t : times) {
+            LyricLine ll;
+            ll.time_ms = t;
+            ll.text = text;
+            doc.lines.push_back(ll);
+        }
+    }
+
+    std::sort(doc.lines.begin(), doc.lines.end(),
+              [](const LyricLine &a, const LyricLine &b) { return a.time_ms < b.time_ms; });
+
+    // 合并翻译
+    if (!translated.empty()) {
+        LyricDoc tr = parseLrc(translated, "");
+        for (auto &line : doc.lines) {
+            for (auto &tl : tr.lines) {
+                if (tl.time_ms == line.time_ms) {
+                    line.translation = tl.text;
+                    break;
+                }
+            }
+        }
+    }
+
+    doc.timed = !doc.lines.empty();
+    return doc;
+}
+
+bool QQMusicApi::lyric(const std::string &songmid, LyricDoc &out) {
+    out = LyricDoc();
+    if (songmid.empty()) return false;
+
+    std::string body = "{\"comm\":" + commObject(true) +
+                       ",\"req_1\":{\"module\":\"music.musichallSong.PlayLyricInfo\","
+                       "\"method\":\"GetPlayLyricInfo\",\"param\":{"
+                       "\"songMID\":" +
+                       jstr(songmid) + ",\"songID\":0}}}";
+
+    HttpResult r = http_.postJson(requestUrl(), body, kReferer);
+    if (!r.success()) return false;
+
+    JsonView root(r.body);
+    std::string lrc_raw = root.str("req_1/data/lyric");
+    std::string tr_raw = root.str("req_1/data/trans");
+
+    // 有些版本返回 base64
+    bool looks_b64 = !lrc_raw.empty() && lrc_raw.find('[') == std::string::npos &&
+                     lrc_raw.find('%') == std::string::npos && lrc_raw.size() > 8;
+    if (looks_b64) {
+        auto b64 = [](const std::string &in) {
+            static const char *tbl =
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            std::string out;
+            int val = 0, bits = -8;
+            for (unsigned char c : in) {
+                const char *p = strchr(tbl, c);
+                if (!p || c == '=') continue;
+                val = (val << 6) + (int)(p - tbl);
+                bits += 6;
+                if (bits >= 0) {
+                    out.push_back((char)((val >> bits) & 0xFF));
+                    bits -= 8;
+                }
+            }
+            return out;
+        };
+        lrc_raw = b64(lrc_raw);
+        tr_raw = b64(tr_raw);
+    }
+
+    if (lrc_raw.empty()) {
+        logf("[api] lyric %s: empty", songmid.c_str());
+        return false;
+    }
+    out = parseLrc(lrc_raw, tr_raw);
+    logf("[api] lyric %s: %zu lines timed=%d", songmid.c_str(), out.lines.size(),
+         (int)out.timed);
+    return true;
+}
+
+int LyricDoc::indexAt(double seconds) const {
+    if (lines.empty()) return -1;
+    int64_t ms = (int64_t)(seconds * 1000.0);
+    int lo = 0;
+    int hi = (int)lines.size() - 1;
+    int best = -1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        if (lines[mid].time_ms <= ms) {
+            best = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return best;
+}
+
+} // namespace qqm

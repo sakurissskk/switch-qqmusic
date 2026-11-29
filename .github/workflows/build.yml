@@ -1,0 +1,88 @@
+name: Build NRO
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64:latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install SDL2_ttf / curl
+        run: |
+          set -e
+          # devkitPro 镜像自带 libnx / switch-curl / SDL2；TTF 需要自己装
+          dkp-pacman -S --noconfirm --needed \
+            switch-sdl2 switch-sdl2_ttf switch-curl switch-mbedtls \
+            switch-libpng switch-zlib \
+            || true
+          echo "--- installed portlibs:"
+          ls $DEVKITPRO/portlibs/switch/lib | head -50 || true
+
+      - name: Build
+        run: |
+          set -e
+          make -j$(nproc) 2>&1 | tee build.log
+
+      - name: Prepare release layout
+        if: success()
+        run: |
+          set -e
+          mkdir -p release/switch/qqmusic
+          cp switch-qqmusic.nro release/switch/qqmusic/ 2>/dev/null || cp *.nro release/switch/qqmusic/
+          cat > release/switch/qqmusic/README.txt <<'TXT'
+          QQ 音乐 for Nintendo Switch (Atmosphere / emuMMC)
+          ================================================
+          安装：
+            把文件夹 switch/ 整个拷到 SD 卡根目录
+            在相册（hbmenu）里运行 "QQ音乐"
+
+          首次使用：
+            1. 确保网络可用
+            2. 主界面按 A 进 "正在播放" 或选 "QQ 扫码登录"
+            3. 用手机 QQ 扫描屏幕上的二维码
+            4. 扫码失败时可用备用方式：
+               电脑浏览器登录 y.qq.com → F12 → Application → Cookies
+               复制 qm_keyst 的值，写入 SD:/switch/qqmusic/cookies.txt
+               内容形如：qm_keyst=你的值;
+               回到程序设置页按 A "重新加载 cookies.txt"
+
+          缓存与日志：
+            SD:/switch/qqmusic/cache/   已下载的音频
+            SD:/switch/qqmusic/logs/app.log
+            SD:/switch/qqmusic/cookies.txt
+            SD:/switch/qqmusic/quality.txt
+
+          按键：
+            方向键    选歌
+            A         确认 / 播放 / 打开键盘
+            B         返回
+            +         暂停 / 继续
+            L / R     快退 / 快进 10 秒
+            ZL / ZR   音量 -/+
+            X         设置
+            Y         搜索结果页改关键词 / 登录页刷新二维码
+
+          注意：
+            只支持 MP3 与 FLAC。若某首歌只拿到 m4a(AAC)，
+            请在设置里把音质切到 128K 再试。
+          TXT
+          ls -la release/switch/qqmusic
+
+      - name: Upload artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qqmusic-nro
+          path: release/
+
+      - name: Show build log on failure
+        if: failure()
+        run: |
+          tail -200 build.log || true
