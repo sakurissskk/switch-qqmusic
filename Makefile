@@ -37,7 +37,10 @@ export DEPSDIR  := $(CURDIR)/$(BUILD)
 CFILES          := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CPPFILES        := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 SFILES          := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
-BINFILES        := $(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
+
+# romfs 里的资源由 --romfs 直接打包成 romfs 镜像，不参与 bin2o 链接，
+# 所以 BINFILES 刻意留空：否则 cacert.pem 会被要求生成 cacert.pem.o。
+BINFILES        :=
 
 ifeq ($(strip $(CPPFILES)),)
 export LD       := $(CC)
@@ -45,10 +48,10 @@ else
 export LD       := $(CXX)
 endif
 
-export OFILES_BIN := $(addsuffix .o,$(BINFILES))
+export OFILES_BIN :=
+export HFILES_BIN :=
 export OFILES_SRC := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
-export OFILES     := $(OFILES_BIN) $(OFILES_SRC)
-export HFILES_BIN := $(addsuffix .h,$(subst .,_,$(BINFILES)))
+export OFILES     := $(OFILES_SRC)
 
 export INCLUDE    := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
                      $(foreach dir,$(LIBDIRS),-I$(dir)/include) \
@@ -84,16 +87,7 @@ DEPENDS := $(OFILES:.o=.d)
 
 $(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp
 $(OUTPUT).elf: $(OFILES)
-
-$(OFILES_SRC): $(HFILES_BIN)
-
-%.bin.o %_bin.h: %.bin
-	@echo $(notdir $<)
-	@$(bin2o)
-
-%.jpg.o %_jpg.h: %.jpg
-	@echo $(notdir $<)
-	@$(bin2o)
+$(OFILES): $(HFILES_BIN)
 
 -include $(DEPENDS)
 
