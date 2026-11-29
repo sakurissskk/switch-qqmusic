@@ -1,6 +1,15 @@
 #---------------------------------------------------------------------------------
 # QQ 音乐 for Nintendo Switch (Atmosphere homebrew)
 #---------------------------------------------------------------------------------
+ifeq ($(strip $(DEVKITPRO)),)
+$(error "Please set DEVKITPRO in your environment")
+endif
+ifeq ($(strip $(DEVKITARM)),)
+DEVKITARM := $(DEVKITPRO)/devkitARM
+endif
+
+
+
 APP_TITLE      := QQ音乐
 APP_AUTHOR     := YG
 APP_VERSION    := 0.1.0
@@ -93,3 +102,7 @@ $(OFILES): $(HFILES_BIN)
 
 endif
 #---------------------------------------------------------------------------------
+
+# switch_rules 负责设置 CXX/CC/AS 为交叉编译器（aarch64-none-elf-g++）、
+# 并定义 %.o / %.elf / %.nro / %.nacp 的规则。必须放在本文件最后。
+include $(DEVKITPRO)/libnx/switch_rules
