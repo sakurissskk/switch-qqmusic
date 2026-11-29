@@ -5,3 +5,4 @@ build/
 *.nacp
 *.map
 ref/
+release/
