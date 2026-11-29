@@ -18,12 +18,14 @@ TARGET         := switch-qqmusic
 BUILD          := build
 SOURCES        := src third_party
 DATA           := romfs
-INCLUDES       := src third_party
+INCLUDES       := src
+INCLUDES       += third_party
 
 ARCH           := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS         := -g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES)
 CFLAGS         += -D__SWITCH__ -DGLM_FORCE_SIZE_T_LENGTH
 CXXFLAGS       := $(CFLAGS) -std=gnu++17 -fno-rtti -fno-exceptions
+CXXFLAGS       += -Wno-unused-function -Wno-unused-variable
 LDFLAGS        := -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
 LIBS           := -lSDL2_ttf -lfreetype -lSDL2 -lEGL -lglapi -ldrm_nouveau \
@@ -76,12 +78,12 @@ export APP_ICON   := $(TOPDIR)/icon.jpg
 endif
 export NACPFLAGS  := --create-nacp
 
-.PHONY: all clean
+.PHONY: all clean $(BUILD)
 
 all: $(BUILD)
 
 $(BUILD):
-	@[ -d $@ ] || mkdir -p $@
+	+@[ -d $@ ] || mkdir -p $@
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
 clean:
