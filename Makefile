@@ -33,6 +33,10 @@ LIBS           := -lSDL2_ttf -lfreetype -lSDL2 -lEGL -lglapi -ldrm_nouveau \
 
 LIBDIRS        := $(PORTLIBS) $(LIBNX)
 
+# PORTLIBS 由 switch_rules 引入，但在 include 之前它还是空值，
+# 所以这里挂一个延迟变量，取用时才求值。
+PORTLIBS_DEPS   = $(PORTLIBS)
+
 #---------------------------------------------------------------------------------
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 #---------------------------------------------------------------------------------
@@ -64,11 +68,11 @@ export HFILES_BIN :=
 export OFILES_SRC := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
 export OFILES     := $(OFILES_SRC)
 
-export INCLUDE    := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
-                     $(foreach dir,$(LIBDIRS),-I$(dir)/include) \
-                     -I$(CURDIR)/$(BUILD)
+export INCLUDE    = $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
+                    $(foreach dir,$(PORTLIBS_DEPS) $(LIBNX),-I$(dir)/include) \
+                    -I$(CURDIR)/$(BUILD)
 
-export LIBPATHS   := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
+export LIBPATHS   = $(foreach dir,$(PORTLIBS_DEPS) $(LIBNX),-L$(dir)/lib)
 
 export NROFLAGS   := --romfs=$(CURDIR)/romfs
 ifeq ($(wildcard $(TOPDIR)/icon.jpg),)
