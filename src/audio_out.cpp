@@ -42,7 +42,7 @@ bool AudioOut::init() {
         void *raw = aligned_alloc(0x1000, kBufferBytes);
         if (!raw) {
             logf("[audio] memalign failed");
-            audoutCloseAudioOut();
+            audoutStopAudioOut();
             audoutExit();
             return false;
         }
@@ -55,7 +55,7 @@ bool AudioOut::init() {
     rc = audoutStartAudioOut();
     if (R_FAILED(rc)) {
         logf("[audio] audoutStartAudioOut failed 0x%x", rc);
-        audoutCloseAudioOut();
+        audoutStopAudioOut();
         audoutExit();
         return false;
     }
@@ -66,8 +66,9 @@ bool AudioOut::init() {
 
 void AudioOut::shutdown() {
     if (!initialized_) return;
+    // libnx 没有 audoutCloseAudioOut：audout 是单一全局会话，
+    // 停止播放后由 audoutExit() 关闭。
     audoutStopAudioOut();
-    audoutCloseAudioOut();
     audoutExit();
     initialized_ = false;
     for (auto *p : buffers_) free(p);

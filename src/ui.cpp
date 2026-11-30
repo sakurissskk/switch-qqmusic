@@ -90,7 +90,7 @@ bool Ui::init() {
     // 系统自带中文字体，省下 romfs 里 8 MB 字体文件
     if (R_SUCCEEDED(plGetSharedFontByType(&pl_font_, PlSharedFontType_ChineseSimplified))) {
         auto open = [&](int pt) -> TTF_Font * {
-            SDL_RWops *rw = SDL_RWFromConstMem(pl_font_->address, (int)pl_font_->size);
+            SDL_RWops *rw = SDL_RWFromConstMem(pl_font_.address, (int)pl_font_.size);
             if (!rw) return nullptr;
             return TTF_OpenFontRW(rw, 1, pt);
         };

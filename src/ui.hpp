@@ -168,7 +168,7 @@ private:
     // SDL
     SDL_Window *window_ = nullptr;
     SDL_Renderer *renderer_ = nullptr;
-    PlFontData *pl_font_ = nullptr;
+    PlFontData pl_font_{};
     TTF_Font *font_s_ = nullptr;
     TTF_Font *font_m_ = nullptr;
     TTF_Font *font_l_ = nullptr;
