@@ -88,6 +88,11 @@ int HttpClient::progressCallback(void *ud, long long, long long dlnow, long long
 
 void HttpClient::onHeaderLine(const std::string &line) {
     std::string l = lowerCopy(line);
+    if (l.rfind("content-length:", 0) == 0) {
+        long n = atol(line.c_str() + 15);
+        if (n > 0) content_length_ = n;
+        return;
+    }
     if (l.rfind("set-cookie:", 0) != 0) return;
 
     std::string value = line.substr(11);
@@ -295,6 +300,84 @@ bool HttpClient::download(const std::string &url, std::vector<unsigned char> &ou
         return false;
     }
     return !out.empty();
+}
+
+namespace {
+struct StreamSink {
+    HttpClient::StreamWriteFn fn;
+    void *ud;
+};
+
+size_t streamWriteTrampoline(char *ptr, size_t size, size_t nmemb, void *ud) {
+    auto *sink = static_cast<StreamSink *>(ud);
+    size_t total = size * nmemb;
+    if (!sink || !sink->fn) return 0;
+    return sink->fn(ptr, total, sink->ud);
+}
+} // namespace
+
+bool HttpClient::downloadStream(const std::string &url, StreamWriteFn fn, void *ud,
+                                const std::atomic<bool> *cancel,
+                                const std::string &referer, size_t *total_bytes) {
+    if (!curl_ || !fn) return false;
+
+    curl_easy_reset(curl_);
+    content_length_ = 0;
+    curl_easy_setopt(curl_, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl_, CURLOPT_USERAGENT, kUserAgent);
+    curl_easy_setopt(curl_, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl_, CURLOPT_MAXREDIRS, 5L);
+    curl_easy_setopt(curl_, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(curl_, CURLOPT_TIMEOUT, 300L);
+    curl_easy_setopt(curl_, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl_, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(curl_, CURLOPT_TCP_KEEPALIVE, 1L);
+    if (!referer.empty()) curl_easy_setopt(curl_, CURLOPT_REFERER, referer.c_str());
+
+    struct stat st {};
+    bool has_ca = stat(kCaPath, &st) == 0;
+    if (has_ca) {
+        curl_easy_setopt(curl_, CURLOPT_CAINFO, kCaPath);
+        curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYPEER, 1L);
+        curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYHOST, 2L);
+    } else {
+        curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl_, CURLOPT_SSL_VERIFYHOST, 0L);
+    }
+
+    StreamSink sink{fn, ud};
+    curl_easy_setopt(curl_, CURLOPT_WRITEFUNCTION, &streamWriteTrampoline);
+    curl_easy_setopt(curl_, CURLOPT_WRITEDATA, &sink);
+    curl_easy_setopt(curl_, CURLOPT_HEADERFUNCTION, &HttpClient::headerCallback);
+    curl_easy_setopt(curl_, CURLOPT_HEADERDATA, this);
+
+    if (cancel) {
+        curl_easy_setopt(curl_, CURLOPT_XFERINFOFUNCTION, &HttpClient::progressCallback);
+        curl_easy_setopt(curl_, CURLOPT_XFERINFODATA, (void *)cancel);
+        curl_easy_setopt(curl_, CURLOPT_NOPROGRESS, 0L);
+    }
+
+    curl_slist *hdrs = nullptr;
+    std::string ck = cookieHeader();
+    if (!ck.empty()) hdrs = curl_slist_append(hdrs, ("Cookie: " + ck).c_str());
+    if (hdrs) curl_easy_setopt(curl_, CURLOPT_HTTPHEADER, hdrs);
+
+    CURLcode code = curl_easy_perform(curl_);
+    if (hdrs) curl_slist_free_all(hdrs);
+
+    if (total_bytes && content_length_ > 0) *total_bytes = (size_t)content_length_;
+
+    if (code != CURLE_OK) {
+        logf("[http] stream aborted: %s", curl_easy_strerror(code));
+        return false;
+    }
+    long status = 0;
+    curl_easy_getinfo(curl_, CURLINFO_RESPONSE_CODE, &status);
+    if (status < 200 || status >= 300) {
+        logf("[http] stream status %ld", status);
+        return false;
+    }
+    return true;
 }
 
 void HttpClient::loadCookies(const std::string &path) {
