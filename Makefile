@@ -82,7 +82,6 @@ export INCLUDE    = $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 
 export LIBPATHS   = $(foreach dir,$(PORTLIBS_DEPS) $(LIBNX),-L$(dir)/lib)
 
-export NROFLAGS   := --romfs=$(CURDIR)/romfs
 ifeq ($(wildcard $(TOPDIR)/icon.jpg),)
 export APP_ICON   :=
 else
@@ -129,3 +128,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 # 这样 PORTLIBS（来自 switch_rules）已经就位，不会被任何 := 覆盖。
 #---------------------------------------------------------------------------------
 CPPFLAGS += $(INCLUDE)
+
+# romfs 路径也放在 include 之后，用 TOPDIR（外层已 export）延迟展开，
+# 避免子 make（cwd = build/）里 $(CURDIR)/romfs 指到 build/romfs。
+NROFLAGS = --romfs=$(TOPDIR)/romfs
