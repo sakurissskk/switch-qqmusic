@@ -6,6 +6,8 @@
 
 namespace qqm {
 
+class StreamSource;
+
 // 统一解码器接口：输入整块音频字节（MP3 或 FLAC），输出 48 kHz 立体声 s16。
 // 支持 seek。所有实现都从内存解码，因为 QQ 音乐直链不支持 Range 且要边下边播。
 class Decoder {
@@ -17,6 +19,8 @@ public:
 
     // 打开：成功返回 true，填充 duration_ms
     virtual bool open(std::vector<unsigned char> data) = 0;
+    // 流式打开：数据由 StreamSource 按需供给（边下边播）
+    virtual bool openStream(StreamSource *src) = 0;
     virtual void close() = 0;
 
     // 读一帧批次到 out（交错立体声 s16），返回实际帧数；0 = 结束
@@ -42,6 +46,8 @@ protected:
 
 Decoder *createMp3Decoder();
 Decoder *createFlacDecoder();
+// 按 sniff 结果建流式解码器（随后调用者要 openStream）
+Decoder *createStreamDecoder(const std::string &kind, StreamSource *src);
 
 // 简易线性重采样器：44.1k → 48k 之类。保持立体声交错。
 class Resampler {
