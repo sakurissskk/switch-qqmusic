@@ -109,10 +109,13 @@ void Player::startThread(const std::string &url, bool is_file, const Song &song)
 
     auto *job = new ThreadJob{this, url, is_file, song};
 
-    // 播放线程栈 1 MB，优先级 0x2C，绑到 core 2（把 core 0/1 留给 UI）
-    threadCreate(&thread_, &Player::threadEntry, job, nullptr, 1024 * 1024, 0x2C, 2);
-    if (R_FAILED(threadStart(&thread_))) {
-        logf("[player] threadStart failed");
+    // cpuid 给 -2：不绑定核心，由内核自行调度。
+    // 之前写死 core 3 会撞上系统保留核，threadCreate 直接失败。
+    Result trc = threadCreate(&thread_, &Player::threadEntry, job, nullptr,
+                              512 * 1024, 0x2C, -2);
+    if (R_SUCCEEDED(trc)) trc = threadStart(&thread_);
+    if (R_FAILED(trc)) {
+        logf("[player] thread create/start failed 0x%08x", (unsigned)trc);
         delete job;
         std::lock_guard<std::mutex> lock(mutex_);
         error_ = "播放线程启动失败";
