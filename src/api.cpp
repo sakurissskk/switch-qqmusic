@@ -120,130 +120,160 @@ uint32_t calcGtk(const std::string &skey) {
     return hash & 0x7FFFFFFF;
 }
 
-int QQMusicApi::qrCheck(const std::string &qrsig) {
-    if (qrsig.empty()) return 3;
+// 伪 uuid，graph 授权接口只要个唯一串
+static std::string uuidLike() {
+    char buf[40];
+    unsigned int a = (unsigned int)(nowSeconds() * 1000.0);
+    snprintf(buf, sizeof(buf), "%08x-0000-4000-8000-%012x", a, (unsigned)(a * 2654435761u));
+    return buf;
+}
+
+// 真·登录链路（照 QQ音乐官方登录台的走法）：
+//   ptqrlogin -> check_sig(拿 p_skey) -> graph oauth2/authorize(拿 code) -> QQConnectLogin.LoginServer/QQLogin(拿 musickey)
+int QQMusicApi::qrCheck(const std::string &qrsig, std::string *err) {
+    if (err) err->clear();
+    if (qrsig.empty()) return 0;
 
     char token[32];
     snprintf(token, sizeof(token), "%u", hash33(qrsig));
+    std::string ts = std::to_string((long long)(nowSeconds() * 1000.0));
 
     const std::string url =
         "https://ssl.ptlogin2.qq.com/ptqrlogin"
         "?u1=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump"
-        "&ptqrtoken=" +
-        std::string(token) +
-        "&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052"
-        "&action=0-0-" +
-        std::to_string((long long)(nowSeconds() * 1000.0)) +
-        "&js_ver=20102616&js_type=1&login_sig=&pt_uistyle=40"
-        "&aid=716027609&daid=383&pt_3rd_aid=100497308";
+        "&ptqrtoken=" + std::string(token) +
+        "&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-" + ts +
+        "&js_ver=20102616&js_type=1&pt_uistyle=40"
+        "&aid=716027609&daid=383&pt_3rd_aid=100497308&has_onekey=1";
 
     HttpResult r = http_.get(url, "https://xui.ptlogin2.qq.com/");
     if (!r.success()) {
-        logf("[api] ptqrlogin failed status=%ld", r.status);
+        logf("[api] ptqrlogin http=%ld err=%s", r.status, r.error.c_str());
+        if (err) *err = "轮询失败 http=" + std::to_string(r.status);
         return 0;
     }
 
-    std::string body = r.body;
-    // 老接口返回 ptuiCB('65','0','','0','二维码未失效。','');
-    if (body.find("ptuiCB") == std::string::npos) {
-        // 部分版本直接返回 JSON
-        JsonView j(body);
-        int64_t code = j.num("code", -1);
-        if (code == 0) {
-            std::string redirect = j.str("redirect_url");
-            std::string url2 = queryParam(redirect, "url");
-            if (!url2.empty()) return qrCheck(qrsig);   // 极少见
-            return 2;
-        }
-        return 0;
-    }
-
+    // 响应形如 ptuiCB('66','0','','0','二维码未失效。','')
     std::vector<std::string> fields;
     std::string cur;
     bool in_quote = false;
-    for (size_t i = 0; i < body.size(); ++i) {
-        char c = body[i];
-        if (c == '\'') {
-            if (!in_quote) {
-                in_quote = true;
-                cur.clear();
-            } else {
-                in_quote = false;
-                fields.push_back(cur);
-            }
+    for (size_t i = 0; i < r.body.size(); ++i) {
+        char c = r.body[i];
+        if (c != '\'') continue;
+        if (!in_quote) {
+            in_quote = true;
+            cur.clear();
+        } else {
+            in_quote = false;
+            fields.push_back(cur);
         }
     }
-    if (fields.empty()) return 0;
+    if (fields.empty()) {
+        logf("[api] ptqrlogin 响应无法解析: %.160s", r.body.c_str());
+        if (err) *err = "响应无法解析（可能被风控）";
+        return 0;
+    }
 
-    const std::string &code = fields[0];
+    const std::string code = fields[0];
     logf("[api] ptqrlogin code=%s", code.c_str());
-
-    if (code == "66") return 0;   // 未失效，等扫码
-    if (code == "67") return 1;   // 已扫码待确认
-    if (code == "65") return 3;   // 已失效
-
-    if (code == "0") {
-        // fields[2] 是跳转 url，里面带 uin 与 ptsigx
-        std::string redirect = fields.size() > 2 ? fields[2] : "";
-        std::string uin_part = queryParam(redirect, "uin");
-        std::string sigx = queryParam(redirect, "ptsigx");
-        logf("[api] login ok, uin=%s sigx=%s", uin_part.c_str(), sigx.empty() ? "-" : "ok");
-
-        if (uin_part.empty() || sigx.empty()) return 0;
-
-        // 用 ptsigx 换 cookie（qm_keyst / p_skey 等）
-        const std::string check_url =
-            "https://ptlogin2.qq.com/check_sig?pttype=1&uin=" + uin_part + "&service=ptqrlogin" +
-            "&nodirect=0&ptsigx=" + sigx +
-            "&s_url=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump"
-            "&f_url=&ptlang=2052&ptredirect=101&aid=716027609&daid=383&j_later=0"
-            "&low_login_hour=0&regmaster=0&pt_3rd_aid=100497308&pt_login_sig=&pt_aid=0";
-
-        HttpResult r2 = http_.get(check_url, "https://xui.ptlogin2.qq.com/");
-        logf("[api] check_sig status=%ld, cookies=%zu", r2.status, http_.cookies().size());
-
-        // 再跳一次到 QQ 音乐自己的域名，拿 qm_keyst / qqmusic_key
-        std::string uin = uin_part;
-        if (uin.size() > 10 && uin[0] == 'o' && uin[1] == '0') uin = uin.substr(2);
-        uin_ = uin;
-
-        const std::string music_login =
-            "https://y.qq.com/portal/wxapp.html?from=wx&uin=" + uin_part;
-        http_.get(music_login, kReferer);
-
-        // QQ 音乐走 g_tk 鉴权：必须有 qm_keyst，它是 skey 的 base64 变体。
-        // 扫码链路只给了 p_skey，所以这里自己合成一个 qm_keyst 再带上 g_tk。
-        std::string p_skey = http_.cookie("p_skey");
-        if (http_.cookie("qm_keyst").empty() && !p_skey.empty()) {
-            // qm_keyst 的算法：把 p_skey 做异或混淆后 base64，长度固定 128。
-            // 简化处理：直接用 p_skey 本身当 qm_keyst（服务端接受 skey 家族），
-            // 同时用 p_skey 算 g_tk 一起写进 cookie。
-            http_.setCookie("qm_keyst", p_skey);
-        }
-        std::string key = http_.cookie("qm_keyst");
-        if (key.empty()) key = p_skey;
-        if (!key.empty()) {
-            char tk[32];
-            snprintf(tk, sizeof(tk), "%u", calcGtk(key));
-            http_.setCookie("g_tk", tk);
-            http_.setCookie("q_qmusic_key", key);
-            g_tk_ = tk;
-        }
-        logf("[api] after login: uin=%s qm_keyst=%s p_skey=%s g_tk=%s", uin_.c_str(),
-             http_.cookie("qm_keyst").empty() ? "-" : "ok",
-             http_.cookie("p_skey").empty() ? "-" : "ok", g_tk_.empty() ? "-" : g_tk_.c_str());
-        return loggedIn() ? 2 : 0;
+    if (code == "66") return 0;   // 没扫
+    if (code == "67") return 1;   // 扫了，等手机点确认
+    if (code == "65") return 3;   // 过期
+    if (code != "0") {
+        if (err) *err = "登录失败 code=" + code;
+        return 0;
     }
 
-    return 0;
+    std::string arg = fields.size() > 2 ? fields[2] : "";
+    std::string uin = queryParam(arg, "uin");
+    std::string sigx = queryParam(arg, "ptsigx");
+    logf("[api] 已确认 uin=%s sigx=%s", uin.c_str(), sigx.empty() ? "-" : "ok");
+    if (uin.empty() || sigx.empty()) {
+        if (err) *err = "回调缺 uin/ptsigx";
+        return 0;
+    }
+
+    // 1) check_sig 换 p_skey
+    const std::string check_url =
+        "https://ssl.ptlogin2.graph.qq.com/check_sig?uin=" + uin +
+        "&pttype=1&service=ptqrlogin&nodirect=0&ptsigx=" + sigx +
+        "&s_url=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump&ptlang=2052"
+        "&ptredirect=100&aid=716027609&daid=383&j_later=0&low_login_hour=0&regmaster=0"
+        "&pt_login_type=3&pt_aid=0&pt_aaid=16&pt_light=0&pt_3rd_aid=100497308";
+    HttpResult r2 = http_.getNoRedirect(check_url, "https://xui.ptlogin2.qq.com/");
+    std::string p_skey = http_.cookie("p_skey");
+    logf("[api] check_sig http=%ld p_skey=%s", r2.status, p_skey.empty() ? "-" : "ok");
+    if (p_skey.empty()) {
+        if (err) *err = "check_sig 没拿到 p_skey";
+        return 0;
+    }
+    p_skey_ = p_skey;
+
+    // 2) graph 授权换 code
+    char gtk1[32];
+    snprintf(gtk1, sizeof(gtk1), "%u", calcGtk(p_skey));
+    const std::string redirect_uri =
+        "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/";
+    std::string form = "response_type=code&client_id=100497308&redirect_uri=" +
+                       urlEncode(redirect_uri) + "&scope=" +
+                       urlEncode("get_user_info,get_app_friends") +
+                       "&state=state&switch=&from_ptlogin=1&src=1&update_auth=1"
+                       "&openapi=1010_1030&g_tk=" + std::string(gtk1) + "&auth_time=" + ts +
+                       "&ui=" + uuidLike();
+    HttpResult r3 = http_.postFormNoRedirect("https://graph.qq.com/oauth2.0/authorize", form,
+                                             "https://xui.ptlogin2.qq.com/");
+    std::string code2 = queryParam(r3.location, "code");
+    logf("[api] authorize http=%ld loc=%.160s", r3.status, r3.location.c_str());
+    if (code2.empty()) {
+        if (err) *err = "授权没给 code（http=" + std::to_string(r3.status) + "）";
+        return 0;
+    }
+
+    // 3) 换 musickey
+    std::string body = "{\"comm\":{\"ct\":19,\"cv\":1859,\"tmeLoginType\":2},\"req\":{"
+                       "\"module\":\"QQConnectLogin.LoginServer\",\"method\":\"QQLogin\","
+                       "\"param\":{\"code\":" + jstr(code2) + "}}}";
+    HttpResult r4 = http_.postJson(requestUrl(), body, "https://y.qq.com/");
+    JsonView j(r4.body);
+    long long ridx = (long long)j.num("req/code", -1);
+    long long mid = (long long)j.num("req/data/musicid", 0);
+    std::string mkey = j.str("req/data/musickey");
+    logf("[api] QQLogin req.code=%lld musicid=%lld musickey=%s", ridx, mid,
+         mkey.empty() ? "-" : "ok");
+    if (mkey.empty() || mid <= 0) {
+        if (err) *err = "QQLogin 没给 musickey（code=" + std::to_string(ridx) + "）";
+        logf("[api] QQLogin body=%.300s", r4.body.c_str());
+        return 0;
+    }
+
+    musickey_ = mkey;
+    musicid_ = mid;
+    uin_ = std::to_string(mid);
+    nickname_ = j.str("req/data/nick");
+    http_.setCookie("qm_keyst", mkey);
+    http_.setCookie("musickey", mkey);
+    http_.setCookie("musicid", std::to_string(mid));
+    char gtk2[32];
+    snprintf(gtk2, sizeof(gtk2), "%u", calcGtk(mkey));
+    g_tk_ = gtk2;
+    http_.setCookie("g_tk", g_tk_);
+    logf("[api] 登录完成 musicid=%lld", mid);
+    return 2;
 }
 
 bool QQMusicApi::loggedIn() const {
-    return !http_.cookie("qm_keyst").empty() || !http_.cookie("qqmusic_key").empty() ||
-           !http_.cookie("p_skey").empty();
+    if (musicid_ > 0 && !musickey_.empty()) return true;   // 拿到 musickey 才算真登录
+    return !http_.cookie("qm_keyst").empty() || !http_.cookie("qqmusic_key").empty();
 }
 
 void QQMusicApi::logout() {
+    musickey_.clear();
+    p_skey_.clear();
+    musicid_ = 0;
+    g_tk_.clear();
+    http_.dropCookie("musickey");
+    http_.dropCookie("musicid");
+    http_.dropCookie("g_tk");
     http_.dropCookie("qm_keyst");
     http_.dropCookie("qqmusic_key");
     http_.dropCookie("p_skey");
@@ -275,10 +305,25 @@ void QQMusicApi::loadSession(const std::string &cookies_path) {
             g_tk_ = buf;
         }
     }
-    logf("[api] session: uin=%s loggedIn=%d", uin_.c_str(), (int)loggedIn());
+    // 持久化过 musickey 就直接用
+    std::string mk = http_.cookie("musickey");
+    if (!mk.empty()) {
+        musickey_ = mk;
+        musicid_ = atoll(http_.cookie("musicid").c_str());
+        if (musicid_ > 0) uin_ = std::to_string(musicid_);
+    }
+    logf("[api] session: uin=%s musicid=%lld musickey=%s loggedIn=%d", uin_.c_str(), musicid_,
+         musickey_.empty() ? "-" : "ok", (int)loggedIn());
 }
 
-void QQMusicApi::saveSession(const std::string &cookies_path) { http_.saveCookies(cookies_path); }
+void QQMusicApi::saveSession(const std::string &cookies_path) {
+    if (!musickey_.empty()) {
+        http_.setCookie("musickey", musickey_);
+        http_.setCookie("musicid", std::to_string(musicid_));
+    }
+    if (!g_tk_.empty()) http_.setCookie("g_tk", g_tk_);
+    http_.saveCookies(cookies_path);
+}
 
 // ---------------------------------------------------------------------------
 // 公共请求封装
@@ -293,13 +338,20 @@ std::string QQMusicApi::commObject(bool with_login) const {
     out += ",\"platform\":\"wk_v17\"";
     std::string gtk = g_tk_;
     if (gtk.empty()) {
-        std::string key = http_.cookie("qm_keyst");
+        std::string key = musickey_;
+        if (key.empty()) key = http_.cookie("qm_keyst");
+        if (key.empty()) key = p_skey_;
         if (key.empty()) key = http_.cookie("p_skey");
         if (!key.empty()) {
             char buf[32];
             snprintf(buf, sizeof(buf), "%u", calcGtk(key));
             gtk = buf;
         }
+    }
+    if (with_login && musicid_ > 0 && !musickey_.empty()) {
+        out += ",\"qq\":" + jstr(std::to_string(musicid_));
+        out += ",\"authst\":" + jstr(musickey_);
+        out += ",\"tmeLoginType\":2";
     }
     if (!gtk.empty()) out += ",\"g_tk\":" + gtk;
     return out + "}";
