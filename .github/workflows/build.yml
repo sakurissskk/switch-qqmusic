@@ -25,9 +25,24 @@ jobs:
           echo "--- installed portlibs:"
           ls $DEVKITPRO/portlibs/switch/lib | head -50 || true
 
+      - name: Diagnose toolchain
+        run: |
+          echo "=== env"
+          env | grep -i devkit || true
+          echo "=== switch_rules exists?"
+          ls -la $DEVKITPRO/libnx/switch_rules || true
+          echo "=== base_rules head"
+          head -40 $DEVKITPRO/devkitA64/base_rules || true
+          echo "=== libnx include"
+          ls $DEVKITPRO/libnx/include/switch.h || true
+          echo "=== portlibs curl"
+          ls $DEVKITPRO/portlibs/switch/include/curl/curl.h || true
+
       - name: Build
         run: |
           set -e
+          echo "=== expanded INCLUDE via make -p"
+          make -p -n 2>/dev/null | grep -m1 '^INCLUDE ' || true
           make -j$(nproc) 2>&1 | tee build.log
 
       - name: Prepare release layout
