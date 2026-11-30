@@ -42,6 +42,8 @@ int main(int argc, char **argv) {
     mkdir("sdmc:/switch/qqmusic", 0777);
     mkdir("sdmc:/switch/qqmusic/logs", 0777);
     mkdir("sdmc:/switch/qqmusic/cache", 0777);
+    mkdir("sdmc:/switch/qqmusic/cache/audio", 0777);
+    mkdir("sdmc:/switch/qqmusic/cache/cover", 0777);
 
     romfsInit();
     logInit();
