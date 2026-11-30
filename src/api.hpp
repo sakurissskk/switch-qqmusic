@@ -64,7 +64,8 @@ public:
 
     // ---------- 登录 ----------
     // 生成二维码：返回二维码图片(png)原始字节 + 内部 qrsig
-    bool qrCreate(std::vector<unsigned char> &png, std::string &qrsig);
+    bool qrCreate(std::vector<unsigned char> &png, std::string &qrsig,
+                  std::string *err = nullptr);
     // 轮询：0 等待扫码｜1 已扫待确认｜2 登录成功｜3 二维码过期
     int qrCheck(const std::string &qrsig);
 
