@@ -131,4 +131,7 @@ CPPFLAGS += $(INCLUDE)
 
 # romfs 路径也放在 include 之后，用 TOPDIR（外层已 export）延迟展开，
 # 避免子 make（cwd = build/）里 $(CURDIR)/romfs 指到 build/romfs。
-NROFLAGS = --romfs=$(TOPDIR)/romfs
+# elf2nro 的 --romfs= 收的是「已构建好的 romfs 镜像文件」，
+# 从目录现场构建要用 --romfsdir=。之前传目录给 --romfs，
+# 于是报 "Failed to open input romfs!"。
+NROFLAGS = --romfsdir=$(TOPDIR)/romfs --icon=$(TOPDIR)/icon.jpg --nacp=$(OUTPUT).nacp
