@@ -93,6 +93,10 @@ void HttpClient::onHeaderLine(const std::string &line) {
         if (n > 0) content_length_ = n;
         return;
     }
+    if (l.rfind("location:", 0) == 0) {
+        last_location_ = trim(line.substr(9));
+        return;
+    }
     if (l.rfind("set-cookie:", 0) != 0) return;
 
     std::string value = line.substr(11);
@@ -146,21 +150,31 @@ std::string HttpClient::cookieHeader() const {
 static HttpResult perform(CURL *curl, const std::string &url,
                           const std::map<std::string, std::string> &cookies, bool post,
                           const std::string &payload, const std::string &content_type,
-                          const std::string &referer, HttpClient *self);
+                          const std::string &referer, HttpClient *self, bool follow = true);
 
 HttpResult HttpClient::get(const std::string &url, const std::string &referer) {
-    return perform(curl_, url, cookies_, false, "", "", referer, this);
+    return perform(curl_, url, cookies_, false, "", "", referer, this, true);
+}
+
+HttpResult HttpClient::getNoRedirect(const std::string &url, const std::string &referer) {
+    return perform(curl_, url, cookies_, false, "", "", referer, this, false);
+}
+
+HttpResult HttpClient::postFormNoRedirect(const std::string &url, const std::string &form,
+                                          const std::string &referer) {
+    return perform(curl_, url, cookies_, true, form, "application/x-www-form-urlencoded", referer,
+                   this, false);
 }
 
 HttpResult HttpClient::postJson(const std::string &url, const std::string &json,
                                 const std::string &referer) {
-    return perform(curl_, url, cookies_, true, json, "application/json", referer, this);
+    return perform(curl_, url, cookies_, true, json, "application/json", referer, this, true);
 }
 
 HttpResult HttpClient::postForm(const std::string &url, const std::string &form,
                                 const std::string &referer) {
     return perform(curl_, url, cookies_, true, form, "application/x-www-form-urlencoded", referer,
-                   this);
+                   this, true);
 }
 
 namespace {
@@ -180,14 +194,14 @@ std::string cookieHeaderOf(const std::map<std::string, std::string> &cookies) {
 static HttpResult perform(CURL *curl, const std::string &url,
                           const std::map<std::string, std::string> &cookies, bool post,
                           const std::string &payload, const std::string &content_type,
-                          const std::string &referer, HttpClient *self) {
+                          const std::string &referer, HttpClient *self, bool follow) {
     HttpResult result;
-    (void)self;
+    if (self) self->last_location_.clear();
 
     curl_easy_reset(curl);
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_USERAGENT, kUserAgent);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, follow ? 1L : 0L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
@@ -239,6 +253,7 @@ static HttpResult perform(CURL *curl, const std::string &url,
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     result.status = status;
+    if (self) result.location = self->last_location_;
     return result;
 }
 
