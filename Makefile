@@ -112,3 +112,12 @@ endif
 # switch_rules 负责设置 CXX/CC/AS 为交叉编译器（aarch64-none-elf-g++）、
 # 并定义 %.o / %.elf / %.nro / %.nacp 的规则。必须放在本文件最后。
 include $(DEVKITPRO)/libnx/switch_rules
+
+#---------------------------------------------------------------------------------
+# base_rules 的编译配方是：
+#   $(CXX) -MMD -MP -MF ... $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+# 它只认 CPPFLAGS / CXXFLAGS，不认 INCLUDE。
+# 所以 INCLUDE 必须显式并进 CPPFLAGS，且放在 include 之后，
+# 这样 PORTLIBS（来自 switch_rules）已经就位，不会被任何 := 覆盖。
+#---------------------------------------------------------------------------------
+CPPFLAGS += $(INCLUDE)

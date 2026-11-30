@@ -37,12 +37,20 @@ jobs:
           ls $DEVKITPRO/libnx/include/switch.h || true
           echo "=== portlibs curl"
           ls $DEVKITPRO/portlibs/switch/include/curl/curl.h || true
+          echo "=== switch_rules"
+          cat $DEVKITPRO/libnx/switch_rules || true
+          echo "=== base_tools CPPFLAGS"
+          grep -n 'CPPFLAGS\|INCLUDE' $DEVKITPRO/devkitA64/base_tools || true
 
       - name: Build
         run: |
           set -e
           echo "=== expanded INCLUDE via make -p"
           make -p -n 2>/dev/null | grep -m1 '^INCLUDE ' || true
+          echo "=== expanded CPPFLAGS via make -p"
+          make -p -n 2>/dev/null | grep -m1 '^CPPFLAGS ' || true
+          echo "=== real compile command (dry run)"
+          make -n 2>/dev/null | grep -m1 'aarch64' || true
           make -j$(nproc) 2>&1 | tee build.log
 
       - name: Prepare release layout
