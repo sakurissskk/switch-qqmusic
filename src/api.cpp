@@ -120,6 +120,21 @@ uint32_t calcGtk(const std::string &skey) {
     return hash & 0x7FFFFFFF;
 }
 
+// 把响应体压成一行可读片段，用于把"到底回了个啥"直接显示在界面
+static std::string snippet(const std::string &in, size_t maxlen = 90) {
+    std::string out;
+    for (size_t i = 0; i < in.size() && out.size() < maxlen; ++i) {
+        unsigned char c = (unsigned char)in[i];
+        if (c < 0x20 || c == 0x7f) {
+            out += ' ';
+        } else {
+            out += (char)c;
+        }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
 // 伪 uuid，graph 授权接口只要个唯一串
 static std::string uuidLike() {
     char buf[40];
@@ -133,54 +148,91 @@ static std::string uuidLike() {
 int QQMusicApi::qrCheck(const std::string &qrsig, std::string *err) {
     if (err) err->clear();
     if (qrsig.empty()) return 0;
+    // 保险：qrCreate 之后 cookie 罐万一被动过，这里按参数重新写一遍
+    if (http_.cookie("qrsig").empty()) http_.setCookie("qrsig", qrsig);
 
     char token[32];
     snprintf(token, sizeof(token), "%u", hash33(qrsig));
     std::string ts = std::to_string((long long)(nowSeconds() * 1000.0));
 
-    const std::string url =
+    // 两套参数：完整版（官方登录台用的）与最小版。
+    // 某些网络/TLS 指纹下完整版会被判风控，退回最小版往往就通了。
+    const std::string base =
         "https://ssl.ptlogin2.qq.com/ptqrlogin"
         "?u1=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump"
         "&ptqrtoken=" + std::string(token) +
-        "&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-" + ts +
-        "&js_ver=20102616&js_type=1&pt_uistyle=40"
-        "&aid=716027609&daid=383&pt_3rd_aid=100497308&has_onekey=1";
+        "&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052"
+        "&aid=716027609&daid=383&pt_3rd_aid=100497308";
+    const std::string url_full = base + "&action=0-0-" + ts +
+                                 "&js_ver=20102616&js_type=1&pt_uistyle=40&has_onekey=1";
+    const std::string url_min = base;
 
-    HttpResult r = http_.get(url, "https://xui.ptlogin2.qq.com/");
-    if (!r.success()) {
-        logf("[api] ptqrlogin http=%ld err=%s", r.status, r.error.c_str());
-        if (err) *err = "轮询失败 http=" + std::to_string(r.status);
-        return 0;
-    }
-
-    // 响应形如 ptuiCB('66','0','','0','二维码未失效。','')
     std::vector<std::string> fields;
-    std::string cur;
-    bool in_quote = false;
-    for (size_t i = 0; i < r.body.size(); ++i) {
-        char c = r.body[i];
-        if (c != '\'') continue;
-        if (!in_quote) {
-            in_quote = true;
-            cur.clear();
-        } else {
-            in_quote = false;
-            fields.push_back(cur);
+    std::string last_body;
+
+    // 解析 ptuiCB('66',...) —— 单引号/双引号都吃
+    auto parseFields = [](const std::string &body) {
+        std::vector<std::string> out;
+        std::string cur;
+        bool in_quote = false;
+        char delim = 0;
+        for (size_t i = 0; i < body.size(); ++i) {
+            char c = body[i];
+            if (delim == 0 && (c == '\'' || c == '"')) delim = c;
+            if (c != delim) continue;
+            if (!in_quote) {
+                in_quote = true;
+                cur.clear();
+            } else {
+                in_quote = false;
+                out.push_back(cur);
+            }
+        }
+        return out;
+    };
+    auto knownCode = [](const std::string &c) {
+        return c == "66" || c == "67" || c == "65" || c == "0";
+    };
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const std::string &u = attempt == 0 ? url_full : url_min;
+        logf("[api] ptqrlogin 第 %d 次（%s参数）", attempt + 1, attempt == 0 ? "完整" : "最小");
+        HttpResult r = http_.get(u, "https://xui.ptlogin2.qq.com/");
+        last_body = r.body;
+        if (!r.success()) {
+            logf("[api] ptqrlogin http=%ld err=%s body=%s", r.status, r.error.c_str(),
+                 snippet(r.body, 200).c_str());
+            if (err) {
+                *err = "轮询失败 http=" + std::to_string(r.status) + " " + r.error;
+                if (!r.body.empty()) *err += " 响应:" + snippet(r.body);
+            }
+            if (attempt == 0) continue;
+            return 0;
+        }
+        fields = parseFields(r.body);
+        logf("[api] ptqrlogin body=%.200s", r.body.c_str());
+        if (!fields.empty() && knownCode(fields[0])) break;   // 拿到可用状态码
+        if (attempt == 0) {
+            logf("[api] 完整参数没拿到可用状态码，改用最小参数重试");
+            continue;
         }
     }
+
     if (fields.empty()) {
-        logf("[api] ptqrlogin 响应无法解析: %.160s", r.body.c_str());
-        if (err) *err = "响应无法解析（可能被风控）";
+        if (err) *err = "响应无法解析：" + snippet(last_body);
         return 0;
     }
-
     const std::string code = fields[0];
     logf("[api] ptqrlogin code=%s", code.c_str());
+    if (code.empty()) {
+        if (err) *err = "状态码为空：" + snippet(last_body);
+        return 0;
+    }
     if (code == "66") return 0;   // 没扫
     if (code == "67") return 1;   // 扫了，等手机点确认
     if (code == "65") return 3;   // 过期
     if (code != "0") {
-        if (err) *err = "登录失败 code=" + code;
+        if (err) *err = "登录失败 code=" + code + " " + snippet(last_body);
         return 0;
     }
 
