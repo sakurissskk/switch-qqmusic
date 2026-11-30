@@ -120,8 +120,10 @@ public:
         }
         src_rate_ = (int)mp3_.sampleRate;
         src_channels_ = (int)mp3_.channels;
+        // 流式下拿不到尾部，CBR 帧数常常是未知（DRMP3_UINT64_MAX），此时交给上层用接口时长
         drmp3_uint64 frames = mp3_.totalPCMFrameCount;
-        duration_ms_ = (src_rate_ > 0 && frames > 0)
+        bool frames_known = frames > 0 && frames < (drmp3_uint64)1 << 40;
+        duration_ms_ = (src_rate_ > 0 && frames_known)
                            ? (int64_t)(frames * 1000ULL / (drmp3_uint64)src_rate_)
                            : 0;
         opened_ = true;
