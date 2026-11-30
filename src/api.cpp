@@ -737,6 +737,23 @@ bool QQMusicApi::lyric(const std::string &songmid, LyricDoc &out) {
     return true;
 }
 
+std::string QQMusicApi::coverUrl(const std::string &album_mid) {
+    if (album_mid.empty()) return "";
+    return "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + album_mid + ".jpg";
+}
+
+std::string QQMusicApi::normalizeCoverUrl(const std::string &raw, int size) {
+    if (raw.empty()) return "";
+    std::string u = raw;
+    if (startsWith(u, "http://")) u = "https://" + u.substr(7);
+    if (!startsWith(u, "https://")) return "";
+    size_t q = u.find('?');
+    if (q != std::string::npos) u = u.substr(0, q);
+    // 有的地址已经带了 R300x300 之类的段，就不要再补
+    if (u.find("T002R") != std::string::npos) return u;
+    return u + "?param=" + std::to_string(size) + "y" + std::to_string(size);
+}
+
 int LyricDoc::indexAt(double seconds) const {
     if (lines.empty()) return -1;
     int64_t ms = (int64_t)(seconds * 1000.0);
