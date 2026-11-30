@@ -93,6 +93,11 @@ public:
     void loadSession(const std::string &cookies_path);
     void saveSession(const std::string &cookies_path);
 
+    // 封面地址：专辑小图（300x300），key 就是 album_mid
+    static std::string coverUrl(const std::string &album_mid);
+    // 歌单封面可能是 http:// 或带 ?param=，统一成可用的 https 地址
+    static std::string normalizeCoverUrl(const std::string &raw, int size = 300);
+
     HttpClient &http() { return http_; }
 
     static Song parseSong(const std::string &song_object_fragment);
