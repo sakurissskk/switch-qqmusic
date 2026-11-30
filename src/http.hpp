@@ -36,6 +36,12 @@ public:
     bool download(const std::string &url, std::vector<unsigned char> &out,
                   const std::string &referer = "", const std::atomic<bool> *cancel = nullptr);
 
+    // 边下边播：每收到一块就交给 fn（返回实际消费字节数，返回 0 表示中止）
+    typedef size_t (*StreamWriteFn)(const char *data, size_t bytes, void *ud);
+    bool downloadStream(const std::string &url, StreamWriteFn fn, void *ud,
+                        const std::atomic<bool> *cancel = nullptr, const std::string &referer = "",
+                        size_t *total_bytes = nullptr);
+
     // Cookie 罐
     std::string cookie(const std::string &name) const;
     void setCookie(const std::string &name, const std::string &value);
@@ -51,6 +57,7 @@ private:
     void onHeaderLine(const std::string &line);
 
     CURL *curl_ = nullptr;
+    long content_length_ = 0;   // 最近一次响应头里的 Content-Length
     std::map<std::string, std::string> cookies_;
     bool has_ca_ = false;
 
