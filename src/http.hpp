@@ -13,6 +13,7 @@ struct HttpResult {
     long status = 0;
     std::string body;
     std::string error;
+    std::string location;   // 3xx 的 Location（不跟随跳转时用）
 
     bool ok() const { return status >= 200 && status < 300; }
     bool success() const { return ok() && !body.empty(); }
@@ -27,6 +28,10 @@ public:
     HttpClient &operator=(const HttpClient &) = delete;
 
     HttpResult get(const std::string &url, const std::string &referer = "");
+    // 不跟随跳转（QQ 登录要自己读 Location 里的 code）
+    HttpResult getNoRedirect(const std::string &url, const std::string &referer = "");
+    HttpResult postFormNoRedirect(const std::string &url, const std::string &form,
+                                  const std::string &referer = "");
     HttpResult postJson(const std::string &url, const std::string &json,
                         const std::string &referer = "");
     HttpResult postForm(const std::string &url, const std::string &form,
@@ -62,6 +67,7 @@ private:
     bool has_ca_ = false;
 
 public:
+    std::string last_location_; // 最近一次响应头里的 Location
     static size_t writeToString(char *ptr, size_t size, size_t nmemb, void *ud);
     static size_t writeToVector(char *ptr, size_t size, size_t nmemb, void *ud);
     static size_t headerCallback(char *buf, size_t size, size_t nitems, void *ud);
