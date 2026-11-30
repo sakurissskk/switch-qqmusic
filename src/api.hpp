@@ -67,9 +67,11 @@ public:
     bool qrCreate(std::vector<unsigned char> &png, std::string &qrsig,
                   std::string *err = nullptr);
     // 轮询：0 等待扫码｜1 已扫待确认｜2 登录成功｜3 二维码过期
-    int qrCheck(const std::string &qrsig);
+    // err 非空表示这一轮登录链路出错（会显示在界面上）
+    int qrCheck(const std::string &qrsig, std::string *err = nullptr);
 
     bool loggedIn() const;
+    long long musicid() const { return musicid_; }
     std::string uin() const { return uin_; }
     void setUin(const std::string &uin) { uin_ = uin; }
     void logout();
@@ -111,6 +113,9 @@ private:
     std::string uin_;
     std::string nickname_;
     std::string g_tk_;
+    long long musicid_ = 0;
+    std::string musickey_;
+    std::string p_skey_;
 };
 
 // LRC 解析："[mm:ss.xx]歌词"
