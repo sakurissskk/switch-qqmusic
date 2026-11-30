@@ -62,10 +62,13 @@ SFILES          := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 # 所以 BINFILES 刻意留空：否则 cacert.pem 会被要求生成 cacert.pem.o。
 BINFILES        :=
 
+# 必须用延迟赋值 '='：此时 switch_rules 还没 include，CXX/CC 尚未指向
+# aarch64-none-elf-g++，用 ':=' 会把宿主 g++ 固化进 LD，
+# 链接阶段就会报 unrecognized command-line option '-mtp=soft'。
 ifeq ($(strip $(CPPFILES)),)
-export LD       := $(CC)
+export LD        = $(CC)
 else
-export LD       := $(CXX)
+export LD        = $(CXX)
 endif
 
 export OFILES_BIN :=
