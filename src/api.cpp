@@ -65,7 +65,9 @@ QQMusicApi::QQMusicApi(HttpClient &http) : http_(http) {}
 // 登录：QQ 互联扫码（ptlogin2 经典流程）
 // ---------------------------------------------------------------------------
 
-bool QQMusicApi::qrCreate(std::vector<unsigned char> &png, std::string &qrsig) {
+bool QQMusicApi::qrCreate(std::vector<unsigned char> &png, std::string &qrsig,
+                          std::string *err) {
+    if (err) err->clear();
     png.clear();
     qrsig.clear();
 
@@ -77,13 +79,27 @@ bool QQMusicApi::qrCreate(std::vector<unsigned char> &png, std::string &qrsig) {
     HttpResult r = http_.get(url, kReferer);
     if (!r.success()) {
         logf("[api] ptqrshow failed status=%ld err=%s", r.status, r.error.c_str());
+        if (err) {
+            char buf[128];
+            snprintf(buf, sizeof(buf), "获取二维码失败 http=%ld %s", r.status,
+                     r.error.c_str());
+            *err = buf;
+        }
         return false;
     }
     // 图片就是整个 body
     png = std::vector<unsigned char>(r.body.begin(), r.body.end());
     qrsig = http_.cookie("qrsig");
     logf("[api] qr png %zu bytes, qrsig=%s", png.size(), qrsig.empty() ? "(none)" : "ok");
-    return !png.empty() && !qrsig.empty();
+    if (png.empty()) {
+        if (err) *err = "二维码图片为空（接口没返回图）";
+        return false;
+    }
+    if (qrsig.empty()) {
+        if (err) *err = "没拿到 qrsig cookie（Set-Cookie 被丢？）";
+        return false;
+    }
+    return true;
 }
 
 // ptqrtoken = 用 qrsig 跑一遍 QQ 的 hash33
