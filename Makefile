@@ -28,8 +28,13 @@ CXXFLAGS       := $(CFLAGS) -std=gnu++17 -fno-rtti -fno-exceptions
 CXXFLAGS       += -Wno-unused-function -Wno-unused-variable
 LDFLAGS        := -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
-LIBS           := -lSDL2_ttf -lfreetype -lSDL2 -lEGL -lglapi -ldrm_nouveau \
-                  -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lnx -lm
+# 链接顺序必须由依赖方到被依赖方：
+#   SDL2_ttf -> harfbuzz -> freetype -> png16 -> z/bz2
+#   curl -> mbedtls/mbedx509/mbedcrypto -> z
+LIBS           := -lSDL2_ttf -lharfbuzz -lfreetype -lpng16 -lz -lbz2 \
+                  -lSDL2 -lEGL -lglapi -ldrm_nouveau \
+                  -lcurl -lmbedtls -lmbedx509 -lmbedcrypto \
+                  -lnx -lm
 
 LIBDIRS        := $(PORTLIBS) $(LIBNX)
 
@@ -57,13 +62,10 @@ SFILES          := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 # 所以 BINFILES 刻意留空：否则 cacert.pem 会被要求生成 cacert.pem.o。
 BINFILES        :=
 
-# 这里必须用延迟赋值 '='：此时 switch_rules 还没被 include，
-# CXX/CC 尚未指向 aarch64-none-elf-g++，用 ':=' 会把宿主的 g++ 固化进 LD，
-# 链接阶段就会报 unrecognized command-line option '-mtp=soft'。
 ifeq ($(strip $(CPPFILES)),)
-export LD        = $(CC)
+export LD       := $(CC)
 else
-export LD        = $(CXX)
+export LD       := $(CXX)
 endif
 
 export OFILES_BIN :=
