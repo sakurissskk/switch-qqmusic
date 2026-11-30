@@ -1,5 +1,7 @@
 #include "player.hpp"
 
+#include "cache.hpp"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -11,8 +13,6 @@
 namespace qqm {
 
 namespace {
-
-const char *kCacheDir = "sdmc:/switch/qqmusic/cache";
 
 bool fileExists(const std::string &p) {
     struct stat st {};
@@ -31,7 +31,7 @@ Player::~Player() {
 bool Player::init(HttpClient *http) {
     http_ = http;
     mkdir("sdmc:/switch/qqmusic", 0777);
-    mkdir(kCacheDir, 0777);
+    mkdir(kCacheAudioDir, 0777);
     return audio_.init();
 }
 
@@ -56,6 +56,14 @@ Song Player::currentSong() const {
 }
 
 bool Player::currentIsCached() const { return current_cached_; }
+
+bool Player::takeCacheEvent(std::string &path, std::string &ext) {
+    if (!cache_event_.exchange(false)) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    path = cached_path_;
+    ext = cached_ext_;
+    return !path.empty();
+}
 
 void Player::playUrl(const std::string &url, const Song &song) {
     if (url.empty()) {
@@ -203,16 +211,20 @@ void Player::threadMain(std::string url, bool is_file, Song song) {
         }
         logf("[player] downloaded %zu bytes", bytes.size());
 
-        // 边下边缓存：只在拿到完整字节后才落盘，避免半截文件
+        // 完整字节到手才落盘，避免半截文件被当成缓存
         if (!song.mid.empty()) {
-            std::string ext = Decoder::sniff(bytes) == "flac" ? ".flac" : ".mp3";
-            std::string path = std::string(kCacheDir) + "/" + song.mid + ext;
+            std::string ext = Decoder::sniff(bytes) == "flac" ? "flac" : "mp3";
+            std::string path = cacheAudioPath(song.mid, ext);
             if (!fileExists(path)) {
                 FILE *f = fopen(path.c_str(), "wb");
                 if (f) {
                     fwrite(bytes.data(), 1, bytes.size(), f);
                     fclose(f);
-                    logf("[player] cached -> %s", path.c_str());
+                    logf("[player] cached -> %s (%zu bytes)", path.c_str(), bytes.size());
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    cached_path_ = path;
+                    cached_ext_ = ext;
+                    cache_event_ = true;
                 }
             }
         }
