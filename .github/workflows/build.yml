@@ -41,10 +41,14 @@ jobs:
           cat $DEVKITPRO/libnx/switch_rules || true
           echo "=== base_tools CPPFLAGS"
           grep -n 'CPPFLAGS\|INCLUDE' $DEVKITPRO/devkitA64/base_tools || true
+          echo "=== workspace romfs"
+          ls -la "$GITHUB_WORKSPACE/romfs" || true
+          echo "=== elf2nro help"
+          elf2nro --help 2>&1 | head -25 || true
 
       - name: Build
         run: |
-          set -e
+          set -eo pipefail
           echo "=== expanded INCLUDE via make -p"
           make -p -n 2>/dev/null | grep -m1 '^INCLUDE ' || true
           echo "=== expanded CPPFLAGS via make -p"
