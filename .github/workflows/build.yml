@@ -114,3 +114,15 @@ jobs:
         if: failure()
         run: |
           tail -200 build.log || true
+
+  # 自检：只验证不需要人扫码的三段（ptqrshow / ptqrtlogin / QQLogin 模块）。
+  # 用 continue-on-error 是因为 GitHub runner 是海外 IP，腾讯可能风控——它挂了不代表 APP 有问题。
+  login-smoke:
+    name: Login chain smoke test
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Smoke test QQ login endpoints
+        shell: bash
+        run: bash scripts/login_smoke.sh
