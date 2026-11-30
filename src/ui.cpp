@@ -373,7 +373,7 @@ void Ui::taskEntry(void *arg) {
             }
             break;
         }
-        case kTaskQrCheck: a.qr_state = self->api_.qrCheck(param); a.ok = true; break;
+        case kTaskQrCheck: a.qr_state = self->api_.qrCheck(param, &a.error); a.ok = true; break;
         case kTaskLyric: a.ok = self->api_.lyric(param, a.lyric); break;
         case kTaskSongUrl:
             a.url = self->api_.songUrl(a.url_song, self->player_.quality());
@@ -458,6 +458,7 @@ void Ui::pollAsync() {
 
         case kTaskQrCheck:
             qr_state_ = async_.qr_state;
+            if (qr_state_ == 0 && !async_.error.empty()) setStatus(async_.error);
             if (qr_state_ == 2) {
                 api_.saveSession("sdmc:/switch/qqmusic/cookies.txt");
                 setStatus("登录成功");
