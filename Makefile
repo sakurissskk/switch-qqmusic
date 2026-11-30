@@ -12,7 +12,7 @@ endif
 
 APP_TITLE      := QQ音乐
 APP_AUTHOR     := YG
-APP_VERSION    := 0.2.0
+APP_VERSION    := 0.3.0
 
 TARGET         := switch-qqmusic
 BUILD          := build
