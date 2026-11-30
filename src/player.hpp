@@ -12,6 +12,8 @@
 
 namespace qqm {
 
+class StreamSource;
+
 enum class PlayState { Idle, Loading, Playing, Paused, Finished, Error };
 
 // 播放线程：下载 → 解码 → 重采样 → 推 audioout。
@@ -62,6 +64,10 @@ private:
     void startThread(const std::string &url, bool is_file, const Song &song);
     void stopThread();
     void threadMain(std::string url, bool is_file, Song song);
+    // 解码循环：is_stream 时 src 负责供数，读不到数据说明断流
+    void decodeAndPlay(Decoder *dec, const Song &song, bool is_stream, StreamSource *src);
+    void runBytes(std::vector<unsigned char> bytes, const Song &song);
+    void fail(const std::string &msg);
 
     struct ThreadJob {
         Player *self;
@@ -72,6 +78,7 @@ private:
     static void threadEntry(void *arg);
 
     HttpClient *http_ = nullptr;
+    HttpClient audio_http_;   // 音频专用句柄：不能和 UI 的 http_ 并发用同一个 CURL*
     AudioOut audio_;
 
     Thread thread_ {};
