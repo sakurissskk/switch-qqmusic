@@ -230,13 +230,20 @@ void Ui::launch(TaskKind kind, const std::string &param, const Song *song) {
     busy_ = true;
 
     auto *ctx = new std::tuple<Ui *, TaskKind, std::string>(this, kind, param);
-    threadCreate(&async_thread_, &Ui::taskEntry, ctx, nullptr, 1024 * 1024, 0x2C, 3);
-    if (R_FAILED(threadStart(&async_thread_))) {
+    // cpuid 必须给 -2（不绑定核心），原值 3 是系统保留核，
+    // 应用创建线程会被内核拒绝，于是 threadCreate/threadStart 直接失败。
+    Result rc = threadCreate(&async_thread_, &Ui::taskEntry, ctx, nullptr,
+                             512 * 1024, 0x2C, -2);
+    if (R_SUCCEEDED(rc)) rc = threadStart(&async_thread_);
+    if (R_FAILED(rc)) {
+        char buf[96];
+        snprintf(buf, sizeof(buf), "后台线程启动失败 0x%08x", (unsigned)rc);
+        logf("[ui] thread for kind=%d failed: 0x%08x", (int)kind, (unsigned)rc);
         delete ctx;
         async_.running = false;
         busy_ = false;
         pending_kind_ = kTaskNone;
-        setStatus("后台线程启动失败");
+        setStatus(buf);
         return;
     }
     thread_open_ = true;
@@ -268,8 +275,13 @@ void Ui::taskEntry(void *arg) {
             // 但 ptlogin2 不给内容，只能把 PNG 原样解码 —— 我们在 romfs 里放了 stb_image，
             // 解码后转成 RGBA 交给绘制层。
             std::vector<unsigned char> png;
-            a.ok = self->api_.qrCreate(png, a.qr_sig);
-            if (a.ok) a.ok = decodePngToRgba(png, a.qr_rgba, a.qr_dim);
+            a.ok = self->api_.qrCreate(png, a.qr_sig, &a.error);
+            if (a.ok) {
+                a.ok = decodePngToRgba(png, a.qr_rgba, a.qr_dim);
+                if (!a.ok)
+                    a.error = "二维码图片解码失败（不是 PNG？" +
+                              std::to_string(png.size()) + " 字节）";
+            }
             break;
         }
         case kTaskQrCheck:
@@ -353,7 +365,7 @@ void Ui::pollAsync() {
                 qr_next_poll_ = nowSeconds() + 2.0;
                 setStatus("用手机 QQ 扫码登录");
             } else {
-                setStatus("二维码获取失败");
+                setStatus(async_.error.empty() ? "二维码获取失败" : async_.error);
             }
             break;
 
