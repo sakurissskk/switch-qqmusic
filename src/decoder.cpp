@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "stream.hpp"
 #include "util.hpp"
 
 #define DR_MP3_IMPLEMENTATION
@@ -104,8 +105,56 @@ public:
         return drmp3_seek_to_pcm_frame(&mp3_, frame) != 0;
     }
 
+    bool openStream(StreamSource *src) override {
+        close();
+        if (!src) {
+            error_ = "音频流为空";
+            return false;
+        }
+        stream_ = src;
+        if (!drmp3_init(&mp3_, &Mp3Decoder::cbRead, &Mp3Decoder::cbSeek, &Mp3Decoder::cbTell,
+                        nullptr, this, nullptr)) {
+            error_ = "MP3 流式解码失败";
+            stream_ = nullptr;
+            return false;
+        }
+        src_rate_ = (int)mp3_.sampleRate;
+        src_channels_ = (int)mp3_.channels;
+        drmp3_uint64 frames = mp3_.totalPCMFrameCount;
+        duration_ms_ = (src_rate_ > 0 && frames > 0)
+                           ? (int64_t)(frames * 1000ULL / (drmp3_uint64)src_rate_)
+                           : 0;
+        opened_ = true;
+        logf("[dec] mp3 流式 %d Hz %d ch, %lld ms", src_rate_, src_channels_,
+             (long long)duration_ms_);
+        return true;
+    }
+
 private:
+    static size_t cbRead(void *ud, void *out, size_t n) {
+        auto *self = static_cast<Mp3Decoder *>(ud);
+        return self->stream_ ? self->stream_->read(out, n) : 0;
+    }
+    static drmp3_bool32 cbSeek(void *ud, int offset, drmp3_seek_origin origin) {
+        auto *self = static_cast<Mp3Decoder *>(ud);
+        if (!self->stream_) return 0;
+        int64_t base = 0;
+        if (origin == DRMP3_SEEK_CUR) {
+            base = self->stream_->tell();
+        } else if (origin == DRMP3_SEEK_END) {
+            return 0;   // 总长未知，不做尾部跳转
+        }
+        return self->stream_->seek(base + offset) ? 1 : 0;
+    }
+    static drmp3_bool32 cbTell(void *ud, drmp3_int64 *cursor) {
+        auto *self = static_cast<Mp3Decoder *>(ud);
+        if (!self->stream_ || !cursor) return 0;
+        *cursor = (drmp3_int64)self->stream_->tell();
+        return 1;
+    }
+
     drmp3 mp3_ {};
+    StreamSource *stream_ = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -169,14 +218,70 @@ public:
         return drflac_seek_to_pcm_frame(flac_, frame) != 0;
     }
 
+    bool openStream(StreamSource *src) override {
+        close();
+        if (!src) {
+            error_ = "音频流为空";
+            return false;
+        }
+        stream_ = src;
+        flac_ = drflac_open(&FlacDecoder::cbRead, &FlacDecoder::cbSeek, &FlacDecoder::cbTell, this,
+                            nullptr);
+        if (!flac_) {
+            error_ = "FLAC 流式解码失败";
+            stream_ = nullptr;
+            return false;
+        }
+        src_rate_ = (int)flac_->sampleRate;
+        src_channels_ = (int)flac_->channels;
+        drflac_uint64 frames = flac_->totalPCMFrameCount;
+        duration_ms_ = (src_rate_ > 0 && frames > 0)
+                           ? (int64_t)(frames * 1000ULL / (drflac_uint64)src_rate_)
+                           : 0;
+        opened_ = true;
+        logf("[dec] flac 流式 %d Hz %d ch, %lld ms", src_rate_, src_channels_,
+             (long long)duration_ms_);
+        return true;
+    }
+
 private:
+    static size_t cbRead(void *ud, void *out, size_t n) {
+        auto *self = static_cast<FlacDecoder *>(ud);
+        return self->stream_ ? self->stream_->read(out, n) : 0;
+    }
+    static drflac_bool32 cbSeek(void *ud, int offset, drflac_seek_origin origin) {
+        auto *self = static_cast<FlacDecoder *>(ud);
+        if (!self->stream_) return 0;
+        int64_t base = 0;
+        if (origin == DRFLAC_SEEK_CUR) {
+            base = self->stream_->tell();
+        } else if (origin == DRFLAC_SEEK_END) {
+            return 0;
+        }
+        return self->stream_->seek(base + offset) ? 1 : 0;
+    }
+    static drflac_bool32 cbTell(void *ud, drflac_int64 *cursor) {
+        auto *self = static_cast<FlacDecoder *>(ud);
+        if (!self->stream_ || !cursor) return 0;
+        *cursor = (drflac_int64)self->stream_->tell();
+        return 1;
+    }
+
     drflac *flac_ = nullptr;
+    StreamSource *stream_ = nullptr;
 };
 
 } // namespace
 
 Decoder *createMp3Decoder() { return new Mp3Decoder(); }
 Decoder *createFlacDecoder() { return new FlacDecoder(); }
+
+Decoder *createStreamDecoder(const std::string &kind, StreamSource *src) {
+    if (kind == "flac") return new FlacDecoder();
+    if (kind == "mp3") return new Mp3Decoder();
+    (void)src;
+    return nullptr;
+}
 
 // ---------------------------------------------------------------------------
 // 线性插值重采样
