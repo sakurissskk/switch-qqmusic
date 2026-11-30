@@ -55,6 +55,9 @@ public:
     // 每帧由 GUI 调用：检测播放结束并推进
     void tick();
 
+    // 刚写入缓存时返回 true，GUI 用它更新缓存索引
+    bool takeCacheEvent(std::string &path, std::string &ext);
+
 private:
     void startThread(const std::string &url, bool is_file, const Song &song);
     void stopThread();
@@ -74,6 +77,9 @@ private:
     Thread thread_ {};
     bool thread_running_ = false;
     std::atomic<bool> cancel_{false};
+    std::atomic<bool> cache_event_{false};
+    std::string cached_path_;
+    std::string cached_ext_;
 
     mutable std::mutex mutex_;
     Song song_ {};
