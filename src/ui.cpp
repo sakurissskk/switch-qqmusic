@@ -675,6 +675,9 @@ void Ui::handleInput() {
             last_repeat_tick_ = now;
         }
         if (down & HidNpadButton_A) openScreen(nav_cursor_);
+        // 首页按右键进入推荐网格
+        if ((down & HidNpadButton_Right) && screen_ == Screen::Home && !recommend_.empty())
+            nav_focus_ = false;
     }
 
     switch (screen_) {
